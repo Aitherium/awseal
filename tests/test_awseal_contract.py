@@ -182,3 +182,22 @@ def test_symlinks_escaping_root_are_refused(tmp_path: Path, keyfile: Path) -> No
     with pytest.raises(_digest.SealError, match="symlink"):
         _seal.sign(root, key_path=keyfile)
 
+
+def test_version_truth_and_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
+    """Package __version__, pyproject.toml, and CLI --version must agree."""
+    import re
+
+    import awseal
+    from awseal import cli as _cli
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)
+    assert match is not None
+    assert awseal.__version__ == match.group(1)
+
+    with pytest.raises(SystemExit) as exc:
+        _cli.main(["--version"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip() == f"awseal {awseal.__version__}"
+
+

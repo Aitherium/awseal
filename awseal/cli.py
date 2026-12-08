@@ -19,6 +19,7 @@ import json
 import sys
 from pathlib import Path
 
+from . import __version__
 from . import keys as _keys
 from . import seal as _seal
 from .digest import SealError
@@ -213,6 +214,7 @@ def main(argv=None) -> int:
             return 0
     ap = argparse.ArgumentParser(prog="awseal", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--self-test", action="store_true")
     sub = ap.add_subparsers(dest="cmd")
 
