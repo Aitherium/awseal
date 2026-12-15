@@ -20,6 +20,7 @@ Sign one release file and hand someone the verify command.
 - [awdit](https://aitherium.github.io/awdit/) — An append-only audit trail whose gaps are DETECTABLE.
 - [awrena](https://aitherium.github.io/awrena/) — Put two agents head to head and get a verdict you can check.
 - [awrtifact](https://aitherium.github.io/awrtifact/) — Deliberately chunk artifacts into GitHub release assets — the productized aitherkvcache mirror lane.
+- [awpatch](https://aitherium.github.io/awpatch/) — Cryptographically verified security-patch delivery, approval-gated rollout, atomic rollback, and .awpack supply-chain packaging.
 
 ## Where it lives
 
