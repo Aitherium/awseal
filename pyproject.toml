@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Sign an artifact so a stranger can verify it — Ed25519 seals over a directory, where the key that verifies is not the key that forges."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = { text = "LicenseRef-MITNC-1.0" }
 dependencies = [
     # A HARD dependency, deliberately not optional. A sealing library that
     # degrades to "signing unavailable, continuing" produces unsigned artifacts
