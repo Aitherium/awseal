@@ -182,3 +182,100 @@ def test_symlinks_escaping_root_are_refused(tmp_path: Path, keyfile: Path) -> No
     with pytest.raises(_digest.SealError, match="symlink"):
         _seal.sign(root, key_path=keyfile)
 
+
+def test_nested_awseal_json_file_or_dir_cannot_smuggle_payload(
+    tree: Path, keyfile: Path
+) -> None:
+    """Only the root awseal.json is excluded; nested files or dirs named awseal.json must be sealed."""
+    _seal_it(tree, keyfile)
+
+    # Smuggled nested file named awseal.json must break content_ok
+    smuggled_file = tree / "nested" / _seal.SEAL_NAME
+    smuggled_file.write_text("smuggled payload", encoding="utf-8")
+    r = _seal.verify(tree)
+    assert r["content_ok"] is False and r["ok"] is False
+    assert f"nested/{_seal.SEAL_NAME}" in r["diff"]["added"]
+    smuggled_file.unlink()
+    assert _seal.verify(tree)["ok"] is True
+
+    # Smuggled subdirectory named awseal.json/payload.sh must break content_ok
+    smuggled_dir = tree / "nested" / _seal.SEAL_NAME
+    smuggled_dir.mkdir()
+    (smuggled_dir / "payload.sh").write_text("echo pwn\n", encoding="utf-8")
+    r2 = _seal.verify(tree)
+    assert r2["content_ok"] is False and r2["ok"] is False
+    assert f"nested/{_seal.SEAL_NAME}/payload.sh" in r2["diff"]["added"]
+
+
+def test_symlinked_root_seal_is_refused_on_load_and_write(
+    tree: Path, tmp_path: Path, keyfile: Path
+) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    (tree / _seal.SEAL_NAME).symlink_to(outside)
+
+    with pytest.raises(_digest.SealError, match="symlink"):
+        _seal.load(tree)
+    with pytest.raises(_digest.SealError, match="symlink"):
+        _seal.write(_seal.sign(tree, key_path=keyfile), tree)
+
+
+def test_from_dict_refuses_bool_version_unknown_fields_and_bad_types(
+    tree: Path, keyfile: Path
+) -> None:
+    _seal_it(tree, keyfile)
+    base = _seal.load(tree).to_dict()
+
+    for mutated in (
+        {**base, "version": True},
+        {**base, "extra_field": "unsigned"},
+        {**base, "meta": ["not-a-dict"]},
+        {**base, "signature": 12345},
+        {**base, "files": {"a.txt": 123}},
+    ):
+        with pytest.raises(_digest.SealError):
+            _seal.from_dict(mutated)
+
+
+def test_verify_catches_inconsistent_seal_files_map_and_bad_expect_key(
+    tree: Path, keyfile: Path
+) -> None:
+    _seal_it(tree, keyfile)
+    # Tamper seal.files while leaving tree_digest matching disk -> content_ok must be False
+    p = tree / _seal.SEAL_NAME
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["files"]["ghost.txt"] = "0" * 64
+    p.write_text(json.dumps(d), encoding="utf-8")
+    r = _seal.verify(tree)
+    assert r["content_ok"] is False and r["ok"] is False
+
+    # Re-seal cleanly and confirm malformed expect_key fails closed with SealError
+    _seal_it(tree, keyfile)
+    with pytest.raises(_digest.SealError):
+        _seal.verify(tree, expect_key="not-valid-hex-key")
+
+
+def test_keygen_mode_600_and_non_ed25519_key_rejected(tmp_path: Path) -> None:
+    import os
+    import sys
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    kpath = _keys.generate(tmp_path / "signing.key")
+    if sys.platform != "win32":
+        assert (os.stat(kpath).st_mode & 0o777) == 0o600
+
+    # Writing a non-Ed25519 PEM key must be refused on load_private_key
+    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_path = tmp_path / "rsa.pem"
+    rsa_path.write_bytes(
+        rsa_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    with pytest.raises(_digest.SealError, match="Ed25519"):
+        _keys.load_private_key(rsa_path)
+
