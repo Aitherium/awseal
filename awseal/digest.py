@@ -73,15 +73,22 @@ def file_digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def walk_files(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> Iterator[Path]:
+def walk_files(
+    root: Path,
+    excludes: Iterable[str] = DEFAULT_EXCLUDES,
+    *,
+    exclude_root_files: Iterable[str] = (),
+) -> Iterator[Path]:
     """Every sealable file under `root`, deterministically ordered."""
     ex = set(excludes)
+    root_ex = set(exclude_root_files)
     if root.is_symlink() or not root.is_dir():
         raise SealError(f"{root} is not a directory")
     root_resolved = root.resolve()
     out = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dp = Path(dirpath)
+        at_root = dp == root
         kept_dirs = []
         for dname in sorted(dirnames):
             if dname in ex:
@@ -98,6 +105,13 @@ def walk_files(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> Iterat
             if fname in ex:
                 continue
             cand = dp / fname
+            if at_root and fname in root_ex:
+                if cand.is_symlink():
+                    raise SealError(
+                        f"symlink file is not allowed in sealed tree: "
+                        f"{cand.relative_to(root).as_posix()}"
+                    )
+                continue
             if cand.is_symlink():
                 raise SealError(
                     f"symlink file is not allowed in sealed tree: "
@@ -121,10 +135,17 @@ def walk_files(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> Iterat
     return iter(out)
 
 
-def file_map(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> dict[str, str]:
+def file_map(
+    root: Path,
+    excludes: Iterable[str] = DEFAULT_EXCLUDES,
+    *,
+    exclude_root_files: Iterable[str] = (),
+) -> dict[str, str]:
     """`{posix relative path: sha256}` for every file under `root`."""
-    files = {p.relative_to(root).as_posix(): file_digest(p)
-             for p in walk_files(root, excludes)}
+    files = {
+        p.relative_to(root).as_posix(): file_digest(p)
+        for p in walk_files(root, excludes, exclude_root_files=exclude_root_files)
+    }
     if not files:
         # An empty map hashes to a perfectly stable, perfectly meaningless
         # value, and every empty directory would seal identically. That reads
@@ -146,9 +167,14 @@ def tree_digest(files: dict[str, str]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def digest_tree(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES):
+def digest_tree(
+    root: Path,
+    excludes: Iterable[str] = DEFAULT_EXCLUDES,
+    *,
+    exclude_root_files: Iterable[str] = (),
+):
     """Convenience: `(file_map, tree_digest)` for a directory."""
-    files = file_map(root, excludes)
+    files = file_map(root, excludes, exclude_root_files=exclude_root_files)
     return files, tree_digest(files)
 
 

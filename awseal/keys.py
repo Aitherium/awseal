@@ -29,10 +29,11 @@ the code this replaces, and it is the reason `load_private_key` has no
 
 from __future__ import annotations
 
+import contextlib
 import os
+import tempfile
 import warnings
 from pathlib import Path
-from typing import Optional
 
 from .digest import SealError
 
@@ -65,7 +66,7 @@ def _require_crypto() -> None:
             "failure this package exists to prevent")
 
 
-def generate(path: Optional[Path] = None, *, overwrite: bool = False) -> Path:
+def generate(path: Path | None = None, *, overwrite: bool = False) -> Path:
     """Create a new Ed25519 private key. Returns the path written.
 
     Refuses to overwrite by default. A regenerated key silently invalidates
@@ -74,6 +75,8 @@ def generate(path: Optional[Path] = None, *, overwrite: bool = False) -> Path:
     """
     _require_crypto()
     target = Path(path or _default_path())
+    if target.is_symlink():
+        raise SealError(f"refusing to write signing key through symlink: {target}")
     if target.exists() and not overwrite:
         raise SealError(
             f"{target} already exists. Overwriting it invalidates every seal "
@@ -86,19 +89,49 @@ def generate(path: Optional[Path] = None, *, overwrite: bool = False) -> Path:
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    target.write_bytes(pem)
-    try:
-        os.chmod(target, 0o600)
-    except OSError as exc:
-        # Windows does not honour POSIX modes, so this is not fatal — but it is
-        # not nothing either: the private key may be readable by every account
-        # on the machine. The first draft of this handler was `pass` with a
-        # comment saying the caller deserves to know, which is the whole
-        # swallowed-exception failure in miniature: a comment is not a warning.
-        warnings.warn(
-            f"could not restrict permissions on {target} ({exc}). The private "
-            f"key may be readable by other users on this machine.",
-            RuntimeWarning, stacklevel=2)
+    if overwrite:
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
+        try:
+            try:
+                os.chmod(tmp_name, 0o600)
+            except OSError as exc:
+                warnings.warn(
+                    f"could not restrict permissions on {target} ({exc}). The private "
+                    f"key may be readable by other users on this machine.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(pem)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+    else:
+        try:
+            fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as exc:
+            raise SealError(
+                f"{target} already exists. Overwriting it invalidates every seal "
+                f"made with the current key, and nothing downstream can tell that "
+                f"from tampering. Pass overwrite=True only if you mean it"
+            ) from exc
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(pem)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(target, 0o600)
+        except OSError as exc:
+            warnings.warn(
+                f"could not restrict permissions on {target} ({exc}). The private "
+                f"key may be readable by other users on this machine.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
     return target
 
 
@@ -107,7 +140,7 @@ def _default_path() -> Path:
     return Path(env) if env else DEFAULT_KEY_PATH
 
 
-def load_private_key(path: Optional[Path] = None):
+def load_private_key(path: Path | None = None):
     """Load the signing key. Raises if absent — there is deliberately no default.
 
     The code this replaces had `os.environ.get(VAR, "a-literal-default")`. That
@@ -121,13 +154,15 @@ def load_private_key(path: Optional[Path] = None):
             f"There is no default key: signing with a constant makes every "
             f"signature forgeable by anyone who can read the source")
     try:
-        return serialization.load_pem_private_key(target.read_bytes(),
-                                                  password=None)
-    except Exception as exc:  # noqa: BLE001 - any failure here is unusable
+        loaded = serialization.load_pem_private_key(target.read_bytes(), password=None)
+    except Exception as exc:
         raise SealError(f"cannot load private key {target}: {exc}") from exc
+    if not isinstance(loaded, Ed25519PrivateKey):
+        raise SealError(f"{target} is not an Ed25519 private key")
+    return loaded
 
 
-def public_key_hex(private_key=None, path: Optional[Path] = None) -> str:
+def public_key_hex(private_key=None, path: Path | None = None) -> str:
     """The public half, hex-encoded — safe to publish, and meant to be."""
     _require_crypto()
     key = private_key or load_private_key(path)
@@ -153,5 +188,5 @@ def load_public_key(hex_key: str):
             f"rather than attempting a verification that cannot succeed")
     try:
         return Ed25519PublicKey.from_public_bytes(raw)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise SealError(f"not a valid Ed25519 public key: {exc}") from exc
